@@ -10,13 +10,13 @@ cd pennylayne-cli
 python3 -m venv .venv
 .venv/bin/pip install -e .
 mkdir -p ~/.local/bin
-ln -sf "\$(pwd)/.venv/bin/pennylayne" ~/.local/bin/pennylayne
+ln -sf "$(pwd)/.venv/bin/pennylayne" ~/.local/bin/pennylayne
 ```
 
 Ensure `~/.local/bin` is on your `PATH`:
 
 ```bash
-grep -qxF 'export PATH="HOME/.local/bin:PATH"' ~/.bashrc || echo 'export PATH="HOME/.local/bin:PATH"' >> ~/.bashrc
+grep -qxF 'export PATH="$HOME/.local/bin:$PATH"' ~/.bashrc || echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
 source ~/.bashrc
 ```
 
