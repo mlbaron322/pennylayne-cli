@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pennylayne"
+version = "0.1.0"
+description = "Open cryptographic attribution and local LoRA registry CLI"
+requires-python = ">=3.10"
+dependencies = [
+    "cryptography>=42.0.0",
+]
+
+[project.scripts]
+pennylayne = "pennylayne.cli:main"
