@@ -192,9 +192,78 @@ def fetch_resource(src: str, dest: Path) -> None:
         shutil.copy2(src_path, dest)
 
 
-def cmd_pull(args: argparse.Namespace) -> None:
+def verify_registry_headers(headers) -> tuple[str, str, str]:
+    cid = (headers.get("X-PennyLayne-CID") or "").strip()
+    signer = (headers.get("X-PennyLayne-Signer") or "").strip()
+    sig = (headers.get("X-PennyLayne-Signature") or "").strip()
+    author = (headers.get("X-PennyLayne-Author") or "unknown").strip()
+
+    if not cid or not signer.startswith("ed25519:") or not sig.startswith("sig_ed25519_"):
+        raise ValueError("Missing X-PennyLayne-CID, X-PennyLayne-Signer, or X-PennyLayne-Signature headers.")
+
+    pub = Ed25519PublicKey.from_public_bytes(bytes.fromhex(signer.split(":", 1)[1]))
+    sig_bytes = bytes.fromhex(sig.removeprefix("sig_ed25519_"))
+    try:
+        pub.verify(sig_bytes, cid.encode("utf-8"))
+    except InvalidSignature as exc:
+        raise ValueError("Ed25519 signature verification FAILED for " + cid) from exc
+
+    return cid, author, signer
+
+
+def pull_registry_skill(slug: str, args: argparse.Namespace) -> None:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    base = (args.registry or ("https://" + "pennylayne.org")).rstrip("/")
+    url = f"{base}/api/pull/{slug}"
+    req = urllib.request.Request(url, headers={"User-Agent": "pennylayne-cli/0.1"})
+
+    try:
+        with urllib.request.urlopen(req) as resp:
+            body = resp.read().decode("utf-8")
+            cid, author, signer = verify_registry_headers(resp.headers)
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="replace").strip()
+        sys.exit(f"Pull failed (HTTP {e.code}): {detail}")
+    except ValueError as e:
+        sys.exit(f"ABORTED (Signature check failed): {e}")
+
+    safe_name = slug.replace(":", "_").replace("/", "_")
+    dest_md = CACHE_DIR / f"{safe_name}.md"
+    dest_md.write_text(body, encoding="utf-8")
+
+    print(f"VERIFIED: {slug} by {author}")
+    print(f"  CID:    {cid}")
+    print(f"  Signer: {signer}")
+    print(f"  Cached: {dest_md}")
+
+    if not args.run:
+        return
+
+    if shutil.which("ollama") is None:
+        sys.exit("Error: 'ollama' not found in PATH.")
+
+    model = args.model or args.base_model or "qwen2.5-coder:14b"
+    user_prompt = args.prompt or "Summarize this verified skill and explain how to apply it."
+    full_prompt = f"Verified PennyLayne Skill Context:\n\n{body}\n\nTask: {user_prompt}"
+    print(f"Running in Ollama ({model})...\n")
+    subprocess.run(["ollama", "run", model, full_prompt], check=True)
+
+
+def cmd_pull(args: argparse.Namespace) -> None:
     src = args.source
+    is_adapter_path = (
+        src.startswith(("http://", "https://"))
+        or "/" in src
+        or src.endswith((".safetensors", ".gguf", ".bin"))
+    )
+    if not is_adapter_path:
+        pull_registry_skill(src, args)
+        return
+
+    if not args.base_model:
+        sys.exit("Error: --base-model is required when pulling a raw LoRA adapter file.")
+
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
     tag_src = args.tag_url or f"{src}.credit-tag.json"
 
     filename = Path(src.split("?")[0]).name
@@ -255,10 +324,14 @@ def main() -> None:
     p_verify.add_argument("--tag", help="Explicit path to .credit-tag.json sidecar")
     p_verify.set_defaults(func=cmd_verify)
 
-    p_pull = sub.add_parser("pull", help="Download, verify, and register a signed LoRA in Ollama")
-    p_pull.add_argument("source", help="HTTP(S) URL or local path to signed adapter")
+    p_pull = sub.add_parser("pull", help="Pull and verify a signed skill or LoRA adapter")
+    p_pull.add_argument("source", help="Registry slug/CID or path/URL to signed adapter")
+    p_pull.add_argument("--run", action="store_true", help="Pipe verified skill context straight into Ollama")
+    p_pull.add_argument("--model", default="qwen2.5-coder:14b", help="Ollama model for --run (default: qwen2.5-coder:14b)")
+    p_pull.add_argument("--prompt", help="Optional prompt when using --run")
+    p_pull.add_argument("--registry", help="Registry base URL (default: https://pennylayne.org)")
     p_pull.add_argument("--tag-url", help="Explicit URL/path to .credit-tag.json")
-    p_pull.add_argument("--base-model", required=True, help="Local Ollama base model name")
+    p_pull.add_argument("--base-model", help="Local Ollama base model name for LoRA adapters")
     p_pull.add_argument("--ollama-name", help="Custom model tag name in Ollama")
     p_pull.add_argument("--no-ollama", action="store_true", help="Download and verify only")
     p_pull.set_defaults(func=cmd_pull)
