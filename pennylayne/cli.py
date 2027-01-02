@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -21,6 +22,7 @@ PRIV_KEY_PATH = HOME_DIR / "id_ed25519"
 PUB_KEY_PATH = HOME_DIR / "id_ed25519.pub"
 CONFIG_PATH = HOME_DIR / "config.json"
 CACHE_DIR = HOME_DIR / "modules"
+TOKENS_PATH = HOME_DIR / "tokens.json"
 
 
 def sha256_file(path: Path) -> str:
@@ -211,10 +213,31 @@ def verify_registry_headers(headers) -> tuple[str, str, str]:
     return cid, author, signer
 
 
+def load_saved_tokens() -> dict:
+    if TOKENS_PATH.exists():
+        try:
+            return json.loads(TOKENS_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+def save_token(slug: str, cid: str, token: str) -> None:
+    HOME_DIR.mkdir(parents=True, exist_ok=True)
+    tokens = load_saved_tokens()
+    tokens[slug] = token
+    if cid:
+        tokens[cid] = token
+    TOKENS_PATH.write_text(json.dumps(tokens, indent=2) + "\n", encoding="utf-8")
+
+
 def pull_registry_skill(slug: str, args: argparse.Namespace) -> None:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     base = (args.registry or ("https://" + "pennylayne.org")).rstrip("/")
-    url = f"{base}/api/pull/{slug}"
+    tokens = load_saved_tokens()
+    token = (getattr(args, "token", None) or os.getenv("PENNYLAYNE_TOKEN") or tokens.get(slug) or "").strip()
+    query = f"?token={urllib.parse.quote(token)}" if token else ""
+    url = f"{base}/api/pull/{urllib.parse.quote(slug)}{query}"
     req = urllib.request.Request(url, headers={"User-Agent": "pennylayne-cli/0.1"})
 
     try:
@@ -223,6 +246,8 @@ def pull_registry_skill(slug: str, args: argparse.Namespace) -> None:
             cid, author, signer = verify_registry_headers(resp.headers)
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace").strip()
+        if e.code == 402:
+            sys.exit(f"Payment required: unlock '{slug}' on pennylayne.org/feed/ and re-run with --token <receipt>")
         sys.exit(f"Pull failed (HTTP {e.code}): {detail}")
     except ValueError as e:
         sys.exit(f"ABORTED (Signature check failed): {e}")
@@ -230,6 +255,8 @@ def pull_registry_skill(slug: str, args: argparse.Namespace) -> None:
     safe_name = slug.replace(":", "_").replace("/", "_")
     dest_md = CACHE_DIR / f"{safe_name}.md"
     dest_md.write_text(body, encoding="utf-8")
+    if token:
+        save_token(slug, cid, token)
 
     print(f"VERIFIED: {slug} by {author}")
     print(f"  CID:    {cid}")
@@ -329,6 +356,7 @@ def main() -> None:
     p_pull.add_argument("--run", action="store_true", help="Pipe verified skill context straight into Ollama")
     p_pull.add_argument("--model", default="qwen2.5-coder:14b", help="Ollama model for --run (default: qwen2.5-coder:14b)")
     p_pull.add_argument("--prompt", help="Optional prompt when using --run")
+    p_pull.add_argument("--token", help="Unlock receipt token for paid works (cached in ~/.pennylayne/tokens.json)")
     p_pull.add_argument("--registry", help="Registry base URL (default: https://pennylayne.org)")
     p_pull.add_argument("--tag-url", help="Explicit URL/path to .credit-tag.json")
     p_pull.add_argument("--base-model", help="Local Ollama base model name for LoRA adapters")
